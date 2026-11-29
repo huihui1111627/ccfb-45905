@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>窗口函数算子 · 增量 vs 逐行重算</title>
+<style>
+  :root {
+    --bg: #0f1419; --panel: #1a2027; --border: #2a3441;
+    --text: #d7dde5; --muted: #8a96a3; --accent: #4fc3f7;
+    --green: #66bb6a; --orange: #ffa726; --red: #ef5350; --purple: #ab47bc;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 14px; line-height: 1.5;
+  }
+  header { padding: 18px 28px; border-bottom: 1px solid var(--border); }
+  header h1 { margin: 0 0 4px; font-size: 20px; }
+  header p { margin: 0; color: var(--muted); font-size: 13px; }
+  .layout { display: grid; grid-template-columns: 340px 1fr; gap: 0; min-height: calc(100vh - 70px); }
+  .controls {
+    background: var(--panel); border-right: 1px solid var(--border);
+    padding: 20px; overflow-y: auto;
+  }
+  .main { padding: 24px 28px; overflow-y: auto; }
+  .group { margin-bottom: 22px; }
+  .group h3 {
+    margin: 0 0 10px; font-size: 12px; text-transform: uppercase;
+    letter-spacing: 0.5px; color: var(--muted);
+  }
+  label { display: block; margin-bottom: 8px; font-size: 13px; }
+  label span { display: block; color: var(--muted); margin-bottom: 3px; }
+  select, input {
+    width: 100%; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; font-size: 13px;
+  }
+  button {
+    background: var(--accent); color: #06222f; border: none; border-radius: 6px;
+    padding: 9px 14px; font-weight: 600; cursor: pointer; font-size: 13px; width: 100%;
+  }
+  button.secondary { background: var(--border); color: var(--text); margin-top: 8px; }
+  button:hover { opacity: 0.9; }
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: 18px 20px; margin-bottom: 22px;
+  }
+  .card h2 { margin: 0 0 4px; font-size: 16px; }
+  .card .sub { color: var(--muted); font-size: 12px; margin-bottom: 14px; }
+  canvas { width: 100%; display: block; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 10px; font-size: 12px; color: var(--muted); }
+  .legend i {
+    display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+    margin-right: 6px; vertical-align: -1px;
+  }
+  .agggrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-top: 12px; }
+  .aggcell {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+  }
+  .aggcell .k { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+  .aggcell .v { font-size: 18px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .aggcell .v.null { color: var(--red); font-size: 14px; }
+  .playbar { display: flex; align-items: center; gap: 12px; margin: 14px 0 6px; }
+  .playbar input[type=range] { flex: 1; }
+  .playbar button { width: auto; padding: 7px 16px; }
+  .stepinfo { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  table.grid { border-collapse: collapse; font-size: 11px; margin-top: 8px; }
+  table.grid td {
+    width: 26px; height: 24px; text-align: center; border: 1px solid var(--border);
+    font-variant-numeric: tabular-nums; padding: 0;
+  }
+  td.inframe { background: rgba(79,195,247,0.18); }
+  td.current { background: var(--orange); color: #000; font-weight: 700; }
+  td.keynull { color: var(--red); }
+  .badge { display:inline-block; padding:2px 8px; border-radius:10px; font-size:11px; background:var(--border); }
+  .ok { color: var(--green); } .fail { color: var(--red); }
+  .statrow { display:flex; gap:24px; flex-wrap:wrap; margin-top:8px; }
+  .statrow .stat b { font-size:20px; display:block; }
+</style>
+</head>
+<body>
+<header>
+  <h1>窗口函数执行算子：增量状态 vs 逐行重算</h1>
+  <p>ROWS / RANGE 帧 · 可减聚合增量维护 · 不可减聚合分段树 / 有界摘要 · 两种实现逐行一致</p>
+</header>
+<div class="layout">
+  <div class="controls">
+    <div class="group">
+      <h3>窗口定义</h3>
+      <label><span>帧类型</span>
+        <select id="frameType">
+          <option value="rows">ROWS（按行数）</option>
+          <option value="range">RANGE（按值范围）</option>
+        </select>
+      </label>
+      <label><span>起始边界</span>
+        <select id="startKind">
+          <option value="unbounded_preceding">UNBOUNDED PRECEDING</option>
+          <option value="preceding" selected>N PRECEDING</option>
+          <option value="current_row">CURRENT ROW</option>
+          <option value="following">N FOLLOWING</option>
+        </select>
+      </label>
+      <label><span>结束边界</span>
+        <select id="endKind">
+          <option value="unbounded_preceding">UNBOUNDED PRECEDING</option>
+          <option value="preceding">N PRECEDING</option>
+          <option value="current_row">CURRENT ROW</option>
+          <option value="following" selected>N FOLLOWING</option>
+          <option value="unbounded_following">UNBOUNDED FOLLOWING</option>
+        </select>
+      </label>
+      <label><span>偏移量 N</span><input type="number" id="offset" value="3" min="0" step="1"></label>
+    </div>
+    <div class="group">
+      <h3>排序</h3>
+      <label><span>方向</span>
+        <select id="direction">
+          <option value="asc" selected>ASC</option>
+          <option value="desc">DESC</option>
+        </select>
+      </label>
+      <label><span>NULL 位置</span>
+        <select id="nulls">
+          <option value="last" selected>NULLS LAST</option>
+          <option value="first">NULLS FIRST</option>
+        </select>
+      </label>
+      <label><span>分区行数</span><input type="number" id="rows" value="32" min="8" max="200" step="1"></label>
+    </div>
+    <button id="apply">应用并重新生成</button>
+    <button class="secondary" id="replay">重播动画</button>
+    <div class="group" style="margin-top:24px">
+      <h3>语义说明</h3>
+      <div style="font-size:12px;color:var(--muted)">
+        橙色＝当前行，蓝色格＝落在帧内的行。RANGE 下同排序键的行互为 peer，整组同时进出；
+        排序键为 NULL 的行 RANGE 帧只含自身。度量值 NULL 被聚合跳过。
+      </div>
+    </div>
+  </div>
+
+  <div class="main">
+    <div class="card">
+      <h2>窗口在分区上滑动</h2>
+      <div class="sub" id="frameDesc">—</div>
+      <div class="playbar">
+        <button id="play">⏸ 暂停</button>
+        <input type="range" id="slider" min="0" max="0" value="0">
+        <span class="stepinfo" id="stepinfo">0 / 0</span>
+      </div>
+      <div id="gridwrap" style="overflow-x:auto"></div>
+      <div class="agggrid" id="agggrid"></div>
+    </div>
+
+    <div class="card">
+      <h2>耗时曲线：分区大小扫描</h2>
+      <div class="sub">固定帧宽 2001 行；参考实现随分区平方增长，增量实现接近线性</div>
+      <canvas id="timingChart" height="320"></canvas>
+      <div class="legend">
+        <span><i style="background:var(--red)"></i>逐行重算（参考，O(n·w)）</span>
+        <span><i style="background:var(--green)"></i>增量实现（O(n log D)）</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>耗时曲线：帧宽扫描</h2>
+      <div class="sub">固定 40000 行分区，帧宽从 10 增至 20000；帧越宽参考实现越慢，增量实现持平</div>
+      <canvas id="windowChart" height="300"></canvas>
+      <div class="legend">
+        <span><i style="background:var(--red)"></i>逐行重算</span>
+        <span><i style="background:var(--green)"></i>增量实现</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>内存占用：精确分段树 vs 有界摘要降级</h2>
+      <div class="sub">预算不足时 MIN/MAX 走单调队列（仍精确），MEDIAN 走分块 t-digest（近似，误差与分区大小无关）</div>
+      <canvas id="memChart" height="280"></canvas>
+      <div class="legend">
+        <span><i style="background:var(--purple)"></i>精确模式峰值</span>
+        <span><i style="background:var(--orange)"></i>降级模式峰值</span>
+      </div>
+      <div id="memErr"></div>
+    </div>
+
+    <div class="card">
+      <h2>正确性矩阵</h2>
+      <div class="sub">所有帧定义 × 排序方向/NULL 位置 × 随机种子，全部聚合函数逐行与参考实现比对</div>
+      <div id="correctness"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let DATA = null, step = 0, timer = null, report = null;
+
+async function loadTrace() {
+  const spec = {
+    frame_type: $('frameType').value,
+    start_kind: $('startKind').value,
+    end_kind: $('endKind').value,
+    offset: parseFloat($('offset').value) || 0,
+    direction: $('direction').value,
+    nulls: $('nulls').value,
+    rows: parseInt($('rows').value) || 32,
+  };
+  const r = await fetch('/api/trace', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify(spec),
+  });
+  if (!r.ok) { alert('帧定义非法：' + await r.text()); return; }
+  DATA = await r.json();
+  $('frameDesc').innerHTML = '<span class="badge">' + DATA.frame + '</span> &nbsp; ORDER BY ' + DATA.order;
+  $('slider').max = DATA.n - 1;
+  step = 0; $('slider').value = 0;
+  renderStep();
+}
+
+function renderStep() {
+  if (!DATA) return;
+  const s = DATA.steps[step];
+  $('stepinfo').textContent = (step+1) + ' / ' + DATA.n + '　帧位置 [' + s.frame_start + ', ' + s.frame_end + ']';
+  // 网格
+  const cols = Math.min(16, s.rows.length);
+  let html = '<table class="grid">';
+  for (let r0 = 0; r0 < s.rows.length; r0 += cols) {
+    html += '<tr>';
+    for (let p = r0; p < Math.min(r0+cols, s.rows.length); p++) {
+      const row = s.rows[p];
+      let cls = '';
+      if (p === s.current_pos) cls = 'current';
+      else if (p >= s.frame_start && p <= s.frame_end) cls = 'inframe';
+      const keyTxt = row.key_null ? 'NULL' : Math.round(row.order_key);
+      html += '<td class="'+cls+(row.key_null?' keynull':'')+'" title="pos='+p+' 金额='+(row.value_null?'NULL':row.value)+'">'+keyTxt+'</td>';
+    }
+    html += '</tr>';
+  }
+  html += '</table>';
+  $('gridwrap').innerHTML = html;
+  // 聚合值（取当前行结果）
+  const cur = s.rows[s.current_pos];
+  const labels = {sum:'SUM 总额', count:'COUNT 笔数', avg:'AVG 均值', max:'MAX 最大', min:'MIN 最小', median:'MEDIAN 中位', count_distinct:'去重商户'};
+  let cells = '';
+  for (const k of Object.keys(labels)) {
+    const isnull = cur.agg_null[k];
+    const v = isnull ? 'NULL' : formatNum(cur.aggs[k]);
+    cells += '<div class="aggcell"><div class="k">'+labels[k]+'</div><div class="v'+(isnull?' null':'')+'">'+v+'</div></div>';
+  }
+  $('agggrid').innerHTML = cells;
+}
+
+function formatNum(x) {
+  if (Number.isInteger(x)) return x.toLocaleString();
+  return x.toLocaleString(undefined, {maximumFractionDigits: 2});
+}
+
+function tick() {
+  if (!DATA) return;
+  step = (step + 1) % DATA.n;
+  $('slider').value = step;
+  renderStep();
+}
+
+$('play').onclick = () => {
+  if (timer) { clearInterval(timer); timer = null; $('play').textContent = '▶ 播放'; }
+  else { timer = setInterval(tick, 700); $('play').textContent = '⏸ 暂停'; }
+};
+$('slider').oninput = e => { step = parseInt(e.target.value); renderStep(); };
+$('apply').onclick = loadTrace;
+$('replay').onclick = () => { step = 0; $('slider').value = 0; renderStep(); };
+
+// ---------- 图表 ----------
+function drawLineChart(canvas, series, xlabels, opts) {
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = canvas.clientWidth, cssH = parseInt(canvas.getAttribute('height'));
+  canvas.width = cssW * dpr; canvas.height = cssH * dpr;
+  const ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr);
+  const pad = {l: 64, r: 18, t: 16, b: 40};
+  const W = cssW - pad.l - pad.r, H = cssH - pad.t - pad.b;
+  const allv = series.flatMap(s => s.data);
+  const maxv = Math.max(...allv) * 1.08;
+  ctx.strokeStyle = '#2a3441'; ctx.fillStyle = '#8a96a3'; ctx.font = '11px sans-serif';
+  // 轴 + 网格
+  for (let g = 0; g <= 4; g++) {
+    const y = pad.t + H * g / 4;
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(pad.l+W, y); ctx.stroke();
+    const val = maxv * (1 - g/4);
+    ctx.fillText(opts.yfmt(val), 8, y+4);
+  }
+  const xat = idx => pad.l + (xlabels.length === 1 ? W/2 : W * idx / (xlabels.length-1));
+  xlabels.forEach((lab, i) => { if (i % opts.xSkip === 0 || i === xlabels.length-1) ctx.fillText(lab, xat(i)-14, pad.t+H+18); });
+  ctx.fillText(opts.xlabel, pad.l+W/2-20, cssH-6);
+  // 折线
+  series.forEach(s => {
+    ctx.strokeStyle = s.color; ctx.lineWidth = 2; ctx.beginPath();
+    s.data.forEach((v, i) => {
+      const x = xat(i), y = pad.t + H * (1 - v/maxv);
+      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    });
+    ctx.stroke();
+    ctx.fillStyle = s.color;
+    s.data.forEach((v, i) => {
+      const x = xat(i), y = pad.t + H * (1 - v/maxv);
+      ctx.beginPath(); ctx.arc(x, y, 3, 0, 7); ctx.fill();
+    });
+  });
+}
+
+function drawBarChart(canvas, pairs, labels, opts) {
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = canvas.clientWidth, cssH = parseInt(canvas.getAttribute('height'));
+  canvas.width = cssW*dpr; canvas.height = cssH*dpr;
+  const ctx = canvas.getContext('2d'); ctx.scale(dpr,dpr);
+  const pad = {l:70,r:18,t:16,b:40}, W = cssW-pad.l-pad.r, H = cssH-pad.t-pad.b;
+  const maxv = Math.max(...pairs.flat())*1.08;
+  ctx.strokeStyle='#2a3441'; ctx.fillStyle='#8a96a3'; ctx.font='11px sans-serif';
+  for (let g=0;g<=4;g++){const y=pad.t+H*g/4;ctx.beginPath();ctx.moveTo(pad.l,y);ctx.lineTo(pad.l+W,y);ctx.stroke();ctx.fillText(fmtBytes(maxv*(1-g/4)),8,y+4);}
+  const groupW = W/pairs.length, barW = groupW*0.32;
+  pairs.forEach((pr,i)=>{
+    const gx = pad.l + groupW*i + groupW*0.18;
+    [[pr[0],'#ab47bc'],[pr[1],'#ffa726']].forEach((b,j)=>{
+      const h = H*b[0]/maxv;
+      ctx.fillStyle=b[1]; ctx.fillRect(gx+j*barW*1.2, pad.t+H-h, barW, h);
+    });
+    ctx.fillStyle='#8a96a3'; ctx.fillText(labels[i], gx-6, pad.t+H+18);
+  });
+  ctx.fillText(opts.xlabel, pad.l+W/2-30, cssH-6);
+}
+function fmtBytes(b){ if(b>1e6)return (b/1e6).toFixed(1)+'MB'; if(b>1e3)return (b/1e3).toFixed(0)+'KB'; return b+'B'; }
+
+async function loadReport() {
+  report = await (await fetch('/api/report')).json();
+  // 耗时曲线
+  drawLineChart($('timingChart'), [
+    {data: report.timing.map(p=>p.ref_elapsed_ms), color:'#ef5350'},
+    {data: report.timing.map(p=>p.inc_elapsed_ms), color:'#66bb6a'},
+  ], report.timing.map(p=>p.n), {xlabel:'分区行数 n', yfmt:v=>v.toFixed(0)+'ms', xSkip:1});
+  // 帧宽曲线（对数坐标观感，直接画原始值，x 轴用帧宽）
+  drawLineChart($('windowChart'), [
+    {data: report.window_sweep.map(p=>p.ref_ms), color:'#ef5350'},
+    {data: report.window_sweep.map(p=>p.inc_ms), color:'#66bb6a'},
+  ], report.window_sweep.map(p=>p.frame_rows), {xlabel:'帧宽（行）', yfmt:v=>v.toFixed(0)+'ms', xSkip:1});
+  // 内存
+  drawBarChart($('memChart'),
+    report.memory.map(p=>[p.exact_peak_bytes, p.bounded_peak_bytes]),
+    report.memory.map(p=>p.n), {xlabel:'分区行数 n'});
+  $('memErr').innerHTML = '<div class="statrow">' + report.memory.map(p=>
+    '<div class="stat"><span class="sub">n='+p.n+' 中位数相对误差</span><b class="'+(p.median_rel_err<0.1?'ok':'fail')+'">'+(p.median_rel_err*100).toFixed(2)+'%</b></div>').join('') + '</div>';
+  // 正确性
+  const total = report.correctness.length;
+  const failed = report.correctness.filter(c=>!c.matched);
+  $('correctness').innerHTML = '<div class="statrow"><div class="stat"><span class="sub">用例总数</span><b>'+total+'</b></div>' +
+    '<div class="stat"><span class="sub">逐行一致</span><b class="ok">'+(total-failed.length)+'</b></div>' +
+    '<div class="stat"><span class="sub">分歧</span><b class="'+(failed.length?'fail':'ok')+'">'+failed.length+'</b></div></div>' +
+    (failed.length ? '<pre style="font-size:11px;overflow:auto;max-height:160px">'+failed.map(f=>f.frame+' | '+f.order+' | '+f.mismatch).join('\n')+'</pre>' : '<p class="ok" style="margin-top:10px">✓ 所有窗口定义与聚合组合均与参考实现逐行一致</p>');
+}
+
+loadTrace();
+loadReport();
+timer = setInterval(tick, 700);
+</script>
+</body>
+</html>

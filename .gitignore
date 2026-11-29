@@ -16,3 +16,10 @@ node_modules/
 __pycache__/
 .venv/
 venv/
+
+# 本项目生成的基准报告、日志与二进制
+bench-report.json
+*.log
+/webserver
+/e2e
+/cmd/web/webserver
