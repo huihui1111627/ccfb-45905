@@ -16,3 +16,8 @@ node_modules/
 __pycache__/
 .venv/
 venv/
+
+# 本项目构建产物
+/windowbench
+/webdata/
+

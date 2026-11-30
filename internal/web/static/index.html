@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>窗口函数执行算子 · 滑动窗口 / 增量聚合基准</title>
+<style>
+  :root {
+    --bg: #0f1420; --panel: #182033; --panel2: #1f2a42; --line: #2c3a58;
+    --text: #e6ecf7; --muted: #8fa0bd; --accent: #5ab0ff; --accent2: #ffb454;
+    --green: #46d39a; --red: #ff6b6b; --purple: #b78cff; --yellow: #ffe08a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  header { padding: 20px 28px 12px; border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0 0 4px; font-size: 20px; }
+  header p { margin: 0; color: var(--muted); font-size: 13px; }
+  nav { display: flex; gap: 8px; padding: 12px 28px 0; flex-wrap: wrap; }
+  nav button {
+    background: var(--panel); color: var(--muted); border: 1px solid var(--line);
+    padding: 8px 16px; border-radius: 8px 8px 0 0; cursor: pointer; font-size: 14px;
+  }
+  nav button.active { color: var(--text); background: var(--panel2); border-bottom-color: var(--panel2); }
+  main { padding: 20px 28px 60px; max-width: 1280px; margin: 0 auto; }
+  .tab { display: none; }
+  .tab.active { display: block; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    padding: 18px 20px; margin-bottom: 18px;
+  }
+  .card h2 { margin: 0 0 6px; font-size: 16px; }
+  .card h3 { margin: 18px 0 8px; font-size: 14px; color: var(--accent); }
+  .muted { color: var(--muted); font-size: 12.5px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 980px) { .grid2 { grid-template-columns: 1fr; } }
+  table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  th, td { border-bottom: 1px solid var(--line); padding: 6px 10px; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 600; }
+  .pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; }
+  .pill.ok { background: rgba(70,211,154,.15); color: var(--green); }
+  .pill.bad { background: rgba(255,107,107,.15); color: var(--red); }
+  select, input[type=range] { accent-color: var(--accent); }
+  select {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 6px 10px; font-size: 13px;
+  }
+  .controls { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+  .controls label { color: var(--muted); }
+  button.act {
+    background: var(--accent); color: #08111f; border: none; border-radius: 6px;
+    padding: 7px 16px; font-weight: 600; cursor: pointer;
+  }
+  button.act.secondary { background: var(--panel2); color: var(--text); border: 1px solid var(--line); }
+  button.act:disabled { opacity: .4; cursor: default; }
+  svg { display: block; }
+  .axis text { fill: var(--muted); font-size: 11px; }
+  .axis line, .axis path { stroke: var(--line); }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; margin: 6px 0 10px; font-size: 12.5px; }
+  .legend span::before {
+    content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px;
+    margin-right: 6px; vertical-align: -1px;
+  }
+  .legend .l-naive::before { background: var(--red); }
+  .legend .l-inc::before { background: var(--accent); }
+  .legend .l-spill::before { background: var(--accent2); }
+  .legend .l-heap::before { background: var(--purple); }
+  .legend .l-state::before { background: var(--green); }
+  .legend .l-spillbytes::before { background: var(--yellow); }
+  /* 动画 */
+  .rowtrack { display: flex; gap: 3px; flex-wrap: nowrap; overflow-x: auto; padding: 10px 0; }
+  .cell {
+    min-width: 58px; border-radius: 6px; padding: 6px 4px; text-align: center;
+    background: var(--panel2); border: 1px solid var(--line); font-size: 11px;
+    transition: background .15s, border-color .15s, transform .15s;
+  }
+  .cell .k { color: var(--muted); }
+  .cell .v { font-weight: 700; font-size: 13px; }
+  .cell.null { opacity: .55; }
+  .cell.inframe { background: rgba(90,176,255,.18); border-color: var(--accent); }
+  .cell.peer { box-shadow: inset 0 0 0 2px var(--purple); }
+  .cell.current { transform: translateY(-4px); border-color: var(--accent2); background: rgba(255,180,84,.25); }
+  .cell .tag { font-size: 10px; color: var(--yellow); display: block; }
+  .agggrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-top: 12px; }
+  .agg {
+    background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+  }
+  .agg .name { color: var(--muted); font-size: 12px; }
+  .agg .val { font-size: 18px; font-weight: 700; color: var(--accent); }
+  .note {
+    border-left: 3px solid var(--accent2); padding: 8px 12px; background: rgba(255,180,84,.08);
+    border-radius: 0 8px 8px 0; color: var(--muted); font-size: 12.5px; margin-top: 10px;
+  }
+  .errbox { background: rgba(255,107,107,.1); border: 1px solid var(--red); border-radius: 8px; padding: 14px; }
+  .statrow { display: flex; gap: 24px; flex-wrap: wrap; }
+  .statrow .stat b { font-size: 22px; color: var(--accent); display: block; }
+  .tooltip {
+    position: fixed; pointer-events: none; background: #0b1020; border: 1px solid var(--line);
+    border-radius: 6px; padding: 6px 10px; font-size: 12px; display: none; z-index: 10;
+    white-space: nowrap;
+  }
+  code { background: var(--panel2); padding: 1px 6px; border-radius: 4px; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>窗口函数执行算子 · ROWS / RANGE 帧 · 增量聚合 vs 逐行重算</h1>
+  <p>可减聚合（SUM/COUNT/AVG/去重计数）走增量加减；不可减聚合（MIN/MAX/中位数）走压缩值域计数线段树；超内存预算的分区走块落盘外部执行。所有结果与逐行重算参考实现逐行差分一致。</p>
+</header>
+<nav id="nav">
+  <button data-tab="animation" class="active">① 窗口滑动过程</button>
+  <button data-tab="correctness">② 差分校验</button>
+  <button data-tab="timing">③ 耗时曲线</button>
+  <button data-tab="memory">④ 内存与落盘</button>
+  <button data-tab="semantics">⑤ 语义与边界说明</button>
+</nav>
+<main>
+  <div id="tooltip" class="tooltip"></div>
+
+  <!-- ① 动画 -->
+  <section class="tab active" id="tab-animation">
+    <div class="card">
+      <h2>窗口在分区上滑动</h2>
+      <div class="muted" id="traceFrameDesc"></div>
+      <div class="controls">
+        <label>轨迹
+          <select id="traceSelect"></select>
+        </label>
+        <button class="act" id="playBtn">▶ 播放</button>
+        <button class="act secondary" id="stepPrev">← 上一行</button>
+        <button class="act secondary" id="stepNext">下一行 →</button>
+        <label>速度 <input type="range" id="speed" min="80" max="1500" value="600" step="40"></label>
+        <label>行 <span id="posLabel"></span></label>
+      </div>
+      <div class="rowtrack" id="rowTrack"></div>
+      <div class="agggrid" id="aggGrid"></div>
+      <div class="note" id="traceNote"></div>
+    </div>
+    <div class="card">
+      <h3>图例</h3>
+      <div class="legend">
+        <span class="l-inc">蓝色：帧内行</span>
+        <span class="l-spillbytes">紫框：当前行对等组（RANGE 模式下整组同时进帧）</span>
+        <span class="l-spill">橙色浮起：当前行</span>
+        <span>半透明：NULL 排序键或 NULL 值</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ② 正确性 -->
+  <section class="tab" id="tab-correctness">
+    <div class="card" id="correctnessCard"><h2>全矩阵差分校验</h2><div class="muted">加载中…</div></div>
+    <div class="card" id="correctnessEdgeCard"><h2>边界数据 · 强制落盘路径</h2><div class="muted">加载中…</div></div>
+  </section>
+
+  <!-- ③ 耗时 -->
+  <section class="tab" id="tab-timing">
+    <div class="card">
+      <h2>耗时曲线（毫秒，对数轴）</h2>
+      <div class="muted">红色参考实现随窗口/分区规模快速恶化；蓝色增量实现接近平坦或线性。悬停查看数值与加速比。</div>
+      <div id="timingCharts"></div>
+    </div>
+  </section>
+
+  <!-- ④ 内存 -->
+  <section class="tab" id="tab-memory">
+    <div class="card">
+      <h2>内存占用与落盘权衡</h2>
+      <div class="muted">线段树节点数随分区内不同值数量增长；预算扫到阈值以下时分区自动切换到块落盘路径，驻留内存被钉在预算上界。</div>
+      <div id="memoryCharts"></div>
+      <div id="spillTable"></div>
+    </div>
+  </section>
+
+  <!-- ⑤ 语义 -->
+  <section class="tab" id="tab-semantics">
+    <div class="card">
+      <h2>实现的标准语义</h2>
+      <table>
+        <thead><tr><th>主题</th><th style="text-align:left">规则</th></tr></thead>
+        <tbody>
+          <tr><td>ROWS 帧</td><td style="text-align:left">按物理行偏移；CURRENT ROW 就是当前行；输出统一为半开区间 <code>[lo, hi)</code>，FOLLOWING 终点做 <code>+1</code> 换算</td></tr>
+          <tr><td>RANGE 帧</td><td style="text-align:left">按排序值；CURRENT ROW 覆盖与当前行同键的整个对等组；偏移边界在非空键区间上二分</td></tr>
+          <tr><td>同时间戳</td><td style="text-align:left">稳定排序保持输入相对顺序；RANGE 帧对等组整体进出，ROWS 帧逐行独立</td></tr>
+          <tr><td>NULL 排序键</td><td style="text-align:left">支持 NULLS FIRST / LAST；NULL 与任何值不可比较，非 UNBOUNDED 的 RANGE 帧只覆盖 NULL 对等组自身</td></tr>
+          <tr><td>NULL 聚合值</td><td style="text-align:left">SUM/AVG/MIN/MAX/MEDIAN 忽略 NULL，全 NULL 或空帧返回 NULL；COUNT(value) 计非 NULL 行，COUNT(*) 计全部行，空帧为 0</td></tr>
+          <tr><td>空帧 / 帧大于分区</td><td style="text-align:left">边界夹在分区内；起点整体越过分区右界时归一化为空帧，聚合按空帧规则返回</td></tr>
+          <tr><td>中位数</td><td style="text-align:left">PERCENTILE_CONT(0.5)：奇数取第 (n+1)/2 小，偶数取中间两个值的算术平均</td></tr>
+          <tr><td>DESC</td><td style="text-align:left">内部把键映射为升序视角（取负）后统一二分，RANGE 偏移语义与 ASC 对称</td></tr>
+          <tr><td>增量前提</td><td style="text-align:left">ROWS/RANGE 两边界都随当前行单调不减（有性质测试锁定），因此滑动指针总移动量 O(n)</td></tr>
+          <tr><td>落盘去重</td><td style="text-align:left">COUNT DISTINCT 频次表为 LRU 有界结构；精确去重前提是帧内不同键数 ≤ 容量，超限应换 HyperLogLog 类近似结构（README 有说明）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="card">
+      <h2>复杂度对照</h2>
+      <table>
+        <thead><tr><th>实现</th><th>时间复杂度</th><th>状态内存</th><th>适用</th></tr></thead>
+        <tbody>
+          <tr><td>逐行重算（参考）</td><td>O(n·w·log w)</td><td>O(w)</td><td>差分校验标准答案</td></tr>
+          <tr><td>增量 + 计数线段树</td><td>O(n log V)</td><td>O(V + D)</td><td>预算内的绝大多数分区</td></tr>
+          <tr><td>块落盘外部执行</td><td>O(n·(B₀ log B + 读盘))</td><td>与 n 无关，钉在预算上界</td><td>线段树/频次表放不下的超大分区</td></tr>
+        </tbody>
+      </table>
+      <div class="muted" style="margin-top:8px">n=分区行数，w=平均帧宽，V=分区内不同值数量，D=去重键基数，B₀=帧相交块数。</div>
+    </div>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
